@@ -2,7 +2,7 @@ name: CI
 
 # Continuous integration for Toka:
 #   - Legacy Go + SQLite backend: formatting, vet, build, unit tests, and smoke tests.
-#   - Android client (Kotlin + Compose): debug compilation, lint, and APK artifact (uses the
+#   - Android client (Kotlin + Compose): debug compilation, unit tests, lint, and APK artifact (uses the
 #     committed debug/emulator google-services.json; no secrets required).
 #   - Firestore security rules: emulator test suite via scripts/test-rules.sh.
 on:
@@ -99,9 +99,9 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Compile, lint, and build debug APK
+      - name: Compile, test, lint, and build debug APK
         working-directory: android
-        run: ./gradlew compileDebugKotlin lintDebug assembleDebug --no-daemon
+        run: ./gradlew compileDebugKotlin testDebugUnitTest lintDebug assembleDebug --no-daemon
 
       - name: Print Android lint report
         if: failure()
