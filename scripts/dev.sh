@@ -15,7 +15,6 @@ cd "$(dirname "$0")/.."
 ADB="$HOME/Android/Sdk/platform-tools/adb"
 LOG=/tmp/toka-firebase-emuladores.log
 PIDFILE=/tmp/toka-firebase-emuladores.pid
-JAVA21="${JAVA21_HOME:-/usr/lib/jvm/java-26-openjdk}"
 
 if [ "${1:-}" = "--parar" ]; then
   if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
@@ -39,6 +38,21 @@ if ! curl -s -o /dev/null http://127.0.0.1:8185; then
     echo "El puerto 9199 está ocupado por otro proceso; ciérralo o cambia firebase.json." >&2
     exit 1
   fi
+  if [ -n "${JAVA21_HOME:-}" ]; then
+    JAVA21="$JAVA21_HOME"
+  else
+    JAVA21=""
+    for candidate in /usr/lib/jvm/java-26-openjdk /usr/lib/jvm/java-25-openjdk /usr/lib/jvm/java-21-openjdk /usr/lib/jvm/java-21-openjdk-amd64; do
+      if [ -x "$candidate/bin/java" ]; then
+        JAVA21="$candidate"
+        break
+      fi
+    done
+    if [ -z "$JAVA21" ] && command -v java >/dev/null 2>&1; then
+      JAVA21="$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")"
+    fi
+  fi
+  [ -x "${JAVA21}/bin/java" ] || { echo "No se encontró Java 21+. Instala un JDK/JRE 21+ o define JAVA21_HOME." >&2; exit 1; }
   echo "Levantando emuladores de Firebase de Toka…"
   mkdir -p .emulador
   JAVA_HOME="$JAVA21" PATH="$JAVA21/bin:$PATH" setsid nohup \

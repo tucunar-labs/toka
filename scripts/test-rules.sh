@@ -7,7 +7,22 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-JAVA21="${JAVA21_HOME:-/usr/lib/jvm/java-26-openjdk}"
+# Resolver Java 21+: respetar JAVA21_HOME, luego buscar instalaciones típicas, o usar java del PATH.
+if [ -n "${JAVA21_HOME:-}" ]; then
+  JAVA21="$JAVA21_HOME"
+else
+  JAVA21=""
+  for candidate in /usr/lib/jvm/java-26-openjdk /usr/lib/jvm/java-25-openjdk /usr/lib/jvm/java-21-openjdk /usr/lib/jvm/java-21-openjdk-amd64; do
+    if [ -x "$candidate/bin/java" ]; then
+      JAVA21="$candidate"
+      break
+    fi
+  done
+  if [ -z "$JAVA21" ] && command -v java >/dev/null 2>&1; then
+    JAVA21="$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")"
+  fi
+fi
+[ -x "${JAVA21}/bin/java" ] || { echo "No se encontró Java 21+. Instala un JDK/JRE 21+ o define JAVA21_HOME." >&2; exit 1; }
 LOG=/tmp/toka-firebase-test.log
 
 # Si el puerto ya responde, es de otro proceso: no se comparte (correría contra reglas ajenas).
