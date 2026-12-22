@@ -269,7 +269,7 @@ fun TaskDetailScreen(
                                         // try/catch una llamada a stringResource.
                                         val daysBetween = try {
                                             val dueInstant = Instant.parse(dueStr)
-                                            val dueDate = LocalDate.ofInstant(dueInstant, ZoneId.systemDefault())
+                                            val dueDate = dueInstant.atZone(ZoneId.systemDefault()).toLocalDate()
                                             ChronoUnit.DAYS.between(LocalDate.now(), dueDate)
                                         } catch (_: Exception) { null }
 
@@ -292,7 +292,7 @@ fun TaskDetailScreen(
 
                                         val absoluteText = try {
                                             val dueInstant = Instant.parse(dueStr)
-                                            val dueDate = LocalDate.ofInstant(dueInstant, ZoneId.systemDefault())
+                                            val dueDate = dueInstant.atZone(ZoneId.systemDefault()).toLocalDate()
                                             val formatter = DateTimeFormatter.ofPattern("d 'de' MMMM yyyy", Locale("es"))
                                             dueDate.format(formatter)
                                         } catch (_: Exception) { dueStr }
@@ -584,7 +584,7 @@ fun TaskDetailScreen(
                                 t.completedAt?.let { completed ->
                                     val date = try {
                                         val instant = Instant.parse(completed)
-                                        val localDate = LocalDate.ofInstant(instant, ZoneId.systemDefault())
+                                        val localDate = instant.atZone(ZoneId.systemDefault()).toLocalDate()
                                         val formatter = DateTimeFormatter.ofPattern("d 'de' MMMM yyyy", Locale("es"))
                                         localDate.format(formatter)
                                     } catch (_: Exception) { completed }

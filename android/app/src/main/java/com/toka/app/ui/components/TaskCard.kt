@@ -46,7 +46,7 @@ private fun dueStatus(dateString: String?): TaskDueStatus {
     }
     if (instant.isBefore(Instant.now())) return TaskDueStatus.OVERDUE
 
-    val dueDate = LocalDate.ofInstant(instant, ZoneId.systemDefault())
+    val dueDate = instant.atZone(ZoneId.systemDefault()).toLocalDate()
     val diff = ChronoUnit.DAYS.between(LocalDate.now(), dueDate)
     return if (diff in 0..1) TaskDueStatus.DUE_SOON else TaskDueStatus.NORMAL
 }

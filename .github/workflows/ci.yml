@@ -103,6 +103,16 @@ jobs:
         working-directory: android
         run: ./gradlew compileDebugKotlin lintDebug assembleDebug --no-daemon
 
+      - name: Print Android lint report
+        if: failure()
+        run: |
+          REPORT="android/app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt"
+          if [ -f "$REPORT" ]; then
+            cat "$REPORT"
+          else
+            echo "Lint report not found at $REPORT"
+          fi
+
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
