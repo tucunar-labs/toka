@@ -38,6 +38,7 @@ func New(database *sql.DB) http.Handler {
 
 	mux.Handle("GET /tasks", authMw(http.HandlerFunc(s.ListPendingTasks)))
 	mux.Handle("GET /tasks/history", authMw(http.HandlerFunc(s.ListTaskHistory)))
+	mux.Handle("GET /tasks/history.csv", authMw(historyExportHandler(database)))
 	mux.Handle("GET /stats", authMw(statsHandler(database)))
 	mux.Handle("POST /tasks/{id}/complete", authMw(http.HandlerFunc(s.CompleteTask)))
 	mux.Handle("POST /tasks/{id}/skip", authMw(http.HandlerFunc(s.SkipTask)))
