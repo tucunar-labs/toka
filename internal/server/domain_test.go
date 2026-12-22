@@ -642,3 +642,121 @@ func TestJoinRegenerateInviteAndLeaveHousehold(t *testing.T) {
 		t.Fatalf("expected person tombstone for %d after leave", anaID)
 	}
 }
+
+func TestSyncPushPartialBatchFailureAndIntraBatchDedupe(t *testing.T) {
+	e := newEnv(t)
+	h := e.newHouse("A")
+	cursorBefore := int64(e.pull(h, 0)["cursor"].(float64))
+
+	dup := mutation("template.create", map[string]any{"client_id": "batch-cid-1", "name": "Primera"})
+	validAfter := mutation("template.create", map[string]any{"client_id": "batch-cid-2", "name": "Segunda"})
+
+	resp := e.must(200, "POST", "/sync/mutations", h.token, map[string]any{
+		"mutations": []map[string]any{
+			{"mutation_id": "", "op": "template.create", "payload": map[string]any{"client_id": "missing-id", "name": "x"}},
+			dup,
+			mutation("task.update", "not-an-object"),
+			dup,
+			mutation("op.does_not_exist", map[string]any{}),
+			validAfter,
+		},
+	})
+
+	cursorAfter := int64(resp["cursor"].(float64))
+	if cursorAfter <= cursorBefore {
+		t.Fatalf("expected cursor to advance (%d -> %d)", cursorBefore, cursorAfter)
+	}
+
+	rawResults := resp["results"].([]any)
+	wantStatuses := []int{400, 201, 400, 201, 400, 201}
+	if len(rawResults) != len(wantStatuses) {
+		t.Fatalf("expected %d results, got %d", len(wantStatuses), len(rawResults))
+	}
+	for i, want := range wantStatuses {
+		r := rawResults[i].(map[string]any)
+		if got := status(r); got != want {
+			t.Errorf("result[%d]: status %d, want %d (%v)", i, got, want, r)
+		}
+	}
+
+	first := rawResults[1].(map[string]any)
+	second := rawResults[3].(map[string]any)
+	if second["duplicate"] != true {
+		t.Fatalf("expected intra-batch duplicate flag, got %v", second)
+	}
+	if fmt.Sprint(first["body"]) != fmt.Sprint(second["body"]) {
+		t.Fatalf("expected identical body for intra-batch duplicate: %v vs %v", first["body"], second["body"])
+	}
+
+	if tpls := e.templates(h); len(tpls) != 2 {
+		t.Fatalf("expected 2 templates persisted despite poisoned mutations, got %d", len(tpls))
+	}
+}
+
+func TestSyncPersonUpdateAndDeleteLifecycle(t *testing.T) {
+	e := newEnv(t)
+	h := e.newHouse("A")
+	anaID, _ := e.addPerson(h, "Ana")
+	tpl := e.newTemplate(h, map[string]any{"name": "Tarea", "preferred_assignee_id": anaID})
+	taskID := idOf(e.pending(h)[0])
+	e.must(200, "PATCH", fmt.Sprintf("/tasks/%d", taskID), h.token, map[string]any{"assigned_to_id": anaID})
+
+	// Update Ana via sync (partial COALESCE), reject oversized emoji and missing person.
+	res := e.push(h,
+		mutation("person.update", map[string]any{"id": anaID, "name": "Ana Maria"}),
+		mutation("person.update", map[string]any{"id": anaID, "avatar_emoji": strings.Repeat("a", 17)}),
+		mutation("person.update", map[string]any{"id": 99999, "name": "Ghost"}),
+		mutation("person.delete", map[string]any{"id": h.person}),
+		mutation("person.delete", map[string]any{"id": 99999}),
+	)
+	want := []int{200, 400, 404, 400, 404}
+	for i, w := range want {
+		if got := status(res[i]); got != w {
+			t.Errorf("mutation %d: status %d, want %d (%v)", i, got, w, res[i])
+		}
+	}
+
+	cursor := int64(e.pull(h, 0)["cursor"].(float64))
+	if r := e.push(h, mutation("person.delete", map[string]any{"id": anaID}))[0]; status(r) != 200 {
+		t.Fatalf("person.delete via sync failed: %v", r)
+	}
+
+	if got := e.pending(h)[0]["assigned_to_id"]; got != nil {
+		t.Fatalf("expected task unassigned after person.delete, got %v", got)
+	}
+	if got := e.templates(h)[0]["preferred_assignee_id"]; got != nil {
+		t.Fatalf("expected template %d preferred assignee cleared, got %v", tpl, got)
+	}
+	if !hasTombstone(e.pull(h, cursor), "person", anaID) {
+		t.Fatalf("expected person tombstone for %d after person.delete", anaID)
+	}
+}
+
+func TestSyncTaskUpdateCoalesceAndValidation(t *testing.T) {
+	e := newEnv(t)
+	h := e.newHouse("A")
+	e.newTemplate(h, map[string]any{"name": "Sync task"})
+	taskID := idOf(e.pending(h)[0])
+	targetDue := time.Date(2031, 1, 15, 18, 0, 0, 0, time.UTC)
+
+	res := e.push(h,
+		mutation("task.update", map[string]any{"id": taskID, "notes": "inicial", "due_at": targetDue}),
+		mutation("task.update", map[string]any{"id": taskID, "due_at": targetDue.Add(24 * time.Hour)}),
+		mutation("task.update", map[string]any{"id": taskID, "notes": strings.Repeat("n", 2001)}),
+		mutation("task.update", map[string]any{"id": 99999, "notes": "missing"}),
+	)
+	want := []int{200, 200, 400, 404}
+	for i, w := range want {
+		if got := status(res[i]); got != w {
+			t.Errorf("mutation %d: status %d, want %d (%v)", i, got, w, res[i])
+		}
+	}
+
+	task := e.pending(h)[0]
+	if task["notes"] != "inicial" {
+		t.Fatalf("COALESCE should preserve notes on partial task.update, got %v", task["notes"])
+	}
+	if got := parseTime(t, task["due_at"]); !got.Equal(targetDue.Add(24 * time.Hour)) {
+		t.Fatalf("due_at %v, want %v", got, targetDue.Add(24*time.Hour))
+	}
+}

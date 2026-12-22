@@ -21,8 +21,11 @@ import com.toka.app.data.firebase.toIso
 import com.toka.app.data.firebase.toTask
 import com.toka.app.data.firebase.toTemplate
 import com.toka.app.data.firebase.toTimestamp
+import com.toka.app.data.MAX_FLOW_DEPTH
 import com.toka.app.data.descendantIds
+import com.toka.app.data.flowDepth
 import com.toka.app.data.isoToLocalDate
+import com.toka.app.data.wouldCreateCycle
 import com.toka.app.data.model.CompleteTaskResponse
 import com.toka.app.data.model.CreateTemplateRequest
 import com.toka.app.data.model.PersonDTO
@@ -159,7 +162,7 @@ class TaskRepository(
             // Flujos: completar (no saltar) dispara las plantillas encadenadas a esta, con id determinista.
             if (newStatus == "done" && template != null) {
                 followers(hid, template.id).forEach { f ->
-                    val delay = f.getLong("triggerDelayDays") ?: 0L
+                    val delay = (f.getLong("triggerDelayDays") ?: 0L).coerceAtLeast(0L)
                     batch.set(
                         db.tasks(hid).document(followUpTaskId(taskId, f.id)),
                         taskData(
@@ -233,7 +236,7 @@ class TaskRepository(
                 "preferredAssigneeId" to preferred,
                 "reminderTimes" to request.reminderTimes?.takeIf { it.isNotBlank() },
                 "triggerTemplateId" to request.triggerTemplateId,
-                "triggerDelayDays" to request.triggerTemplateId?.let { request.triggerDelayDays ?: 0 },
+                "triggerDelayDays" to request.triggerTemplateId?.let { (request.triggerDelayDays ?: 0).coerceAtLeast(0) },
                 "isActive" to true,
                 "createdBy" to uid,
                 "createdAt" to now,
@@ -259,7 +262,7 @@ class TaskRepository(
             reminderTimes = request.reminderTimes,
             isActive = true,
             triggerTemplateId = request.triggerTemplateId,
-            triggerDelayDays = request.triggerTemplateId?.let { request.triggerDelayDays ?: 0 }
+            triggerDelayDays = request.triggerTemplateId?.let { (request.triggerDelayDays ?: 0).coerceAtLeast(0) }
         )
     }
 
@@ -302,7 +305,7 @@ class TaskRepository(
      */
     suspend fun deleteTemplate(id: String): Result<Unit> = suspendCatching {
         val (_, hid) = identity()
-        val chained = descendantIds(id, activeTemplates(hid).map { it.toTemplate() })
+        val chained = descendantIds(id, activeTemplates(hid).map { it.toTemplate() }, maxDepth = Int.MAX_VALUE)
         val batch = db.batch()
         (listOf(id) + chained).forEach { tid ->
             batch.update(db.templates(hid).document(tid), mapOf("isActive" to false, "updatedAt" to Timestamp.now()))
@@ -322,12 +325,21 @@ class TaskRepository(
         recurrenceDays: Int?
     ): Result<Unit> = suspendCatching {
         val (uid, hid) = identity()
+        if (triggerTemplateId != null) {
+            val active = activeTemplates(hid).map { it.toTemplate() }
+            require(!wouldCreateCycle(templateId, triggerTemplateId, active)) {
+                "Este disparador crearía un ciclo en el flujo"
+            }
+            require(flowDepth(triggerTemplateId, active) < MAX_FLOW_DEPTH) {
+                "El flujo alcanzó la profundidad máxima ($MAX_FLOW_DEPTH)"
+            }
+        }
         val ref = db.templates(hid).document(templateId)
         val now = Timestamp.now()
         val batch = db.batch()
         val changes = mutableMapOf<String, Any?>(
             "triggerTemplateId" to triggerTemplateId,
-            "triggerDelayDays" to triggerTemplateId?.let { delayDays ?: 0 },
+            "triggerDelayDays" to triggerTemplateId?.let { (delayDays ?: 0).coerceAtLeast(0) },
             "updatedAt" to now
         )
         if (triggerTemplateId != null) changes["recurrenceDays"] = null
