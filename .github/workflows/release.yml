@@ -26,9 +26,11 @@ jobs:
 
       - name: Resolver versión
         id: version
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION="${{ github.event.inputs.version }}"
+            VERSION="$INPUT_VERSION"
           else
             VERSION="${GITHUB_REF_NAME#v}"
           fi
@@ -98,18 +100,26 @@ jobs:
       - name: Verificar firma
         run: |
           APKSIGNER=$(find "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/build-tools" -name apksigner | sort | tail -1)
-          "$APKSIGNER" verify --verbose android/app/build/outputs/apk/release/app-release.apk
+          "$APKSIGNER" verify --verbose --print-certs android/app/build/outputs/apk/release/app-release.apk
 
-      - name: Preparar asset
+      - name: Preparar assets
+        env:
+          VERSION: ${{ steps.version.outputs.name }}
         run: |
-          cp android/app/build/outputs/apk/release/app-release.apk \
-             "toka-${{ steps.version.outputs.name }}.apk"
+          APK="toka-${VERSION}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "$APK"
+          sha256sum "$APK" > "${APK}.sha256"
+          cat "${APK}.sha256"
 
       - name: Publicar release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.name }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
-          gh release create "${{ steps.version.outputs.tag }}" \
-            "toka-${{ steps.version.outputs.name }}.apk" \
-            --title "Toka ${{ steps.version.outputs.name }}" \
+          APK="toka-${VERSION}.apk"
+          gh release create "$TAG" \
+            "$APK" \
+            "${APK}.sha256" \
+            --title "Toka ${VERSION}" \
             --generate-notes

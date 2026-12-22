@@ -21,6 +21,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -48,6 +49,7 @@ fun LoginScreen() {
     val viewModel = tokaViewModel { LoginViewModel(AppContainer.instance.authRepository) }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
 
     Column(
@@ -87,7 +89,7 @@ fun LoginScreen() {
                             .onFailure { e ->
                                 viewModel.credentialFailed(
                                     if (e is GetCredentialCancellationException) null
-                                    else context.getString(R.string.login_error, e.message ?: "")
+                                    else resources.getString(R.string.login_error, e.message ?: "")
                                 )
                             }
                     }

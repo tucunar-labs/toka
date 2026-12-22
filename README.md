@@ -88,7 +88,9 @@ F_DROID_REPO=/ruta/al/repo-fdroid scripts/publicar-apk.sh                       
 ```
 
 Los dos canales (Obtainium y F-Droid) deben servir **el mismo APK** (misma firma y mismo `versionCode`) para que
-se actualicen entre sí sin reinstalar.
+se actualicen entre sí sin reinstalar. La metadata vive en `nuxapower-apps/metadata/com.toka.app.yml`.
+La guía completa de CI, checksums, secrets y estado de compatibilidad con F-Droid público está en
+[`docs/foss-release.md`](docs/foss-release.md).
 
 **Guarda `android/release.jks` y `android/keystore.properties`** (están gitignoreados).
 Son la única forma de firmar actualizaciones que Android acepte como del mismo
