@@ -319,17 +319,14 @@ func TestHistoryCSVDaysBounds(t *testing.T) {
 		wantTitles []string
 	}{
 		{"", []string{"within-30d"}},
-		{"?days=abc", []string{"within-30d"}},
-		{"?days=0", []string{"within-30d"}},
-		{"?days=-10", []string{"within-30d"}},
 		{"?days=60", []string{"within-30d", "between-30-and-60d"}},
-		{"?days=99999", []string{"within-30d", "between-30-and-60d"}}, // capped at 3650
+		{"?days=3650", []string{"within-30d", "between-30-and-60d"}},
 	}
 
 	for _, tc := range cases {
 		code, hdr, body := e.getHistoryCSV(h.token, tc.query)
 		if code != 200 {
-			t.Fatalf("%q: status %d, want 200", tc.query, code)
+			t.Fatalf("%q: status %d, want 200 (body %q)", tc.query, code, string(body))
 		}
 		records := parseCSVResponse(t, hdr, body)
 		gotTitles := make([]string, 0, len(records)-1)
@@ -339,5 +336,223 @@ func TestHistoryCSVDaysBounds(t *testing.T) {
 		if !reflect.DeepEqual(gotTitles, tc.wantTitles) {
 			t.Errorf("%q: titles got %v, want %v", tc.query, gotTitles, tc.wantTitles)
 		}
+	}
+}
+
+func TestHistoryCSVFiltersAndCombinations(t *testing.T) {
+	e := newEnv(t)
+	h := e.newHouse("Filters")
+	anaID, anaToken := e.addPerson(h, "Ana")
+	ana := house{token: anaToken, person: anaID, hid: h.hid}
+	ghostID, ghostToken := e.addPerson(h, "Ghost")
+	ghost := house{token: ghostToken, person: ghostID, hid: h.hid}
+
+	now := time.Now().UTC().Truncate(time.Second)
+
+	names := []string{
+		"admin-done-5d",
+		"admin-skip-10d",
+		"ana-done-15d",
+		"ana-skip-20d",
+		"ana-done-45d",
+		"ghost-done-8d",
+		"pending-task",
+	}
+	for _, name := range names {
+		e.newTemplate(h, map[string]any{"name": name})
+	}
+	byName := make(map[string]int64, len(names))
+	for _, task := range e.pending(h) {
+		byName[task["template_name"].(string)] = idOf(task)
+	}
+
+	resAdmin := e.push(h,
+		mutation("task.complete", map[string]any{"id": byName["admin-done-5d"], "completed_at": now.Add(-5 * 24 * time.Hour)}),
+		mutation("task.skip", map[string]any{"id": byName["admin-skip-10d"], "completed_at": now.Add(-10 * 24 * time.Hour)}),
+	)
+	for i, r := range resAdmin {
+		if status(r) != 200 {
+			t.Fatalf("admin mutation %d failed: %v", i, r)
+		}
+	}
+
+	resAna := e.push(ana,
+		mutation("task.complete", map[string]any{"id": byName["ana-done-15d"], "completed_at": now.Add(-15 * 24 * time.Hour)}),
+		mutation("task.skip", map[string]any{"id": byName["ana-skip-20d"], "completed_at": now.Add(-20 * 24 * time.Hour)}),
+		mutation("task.complete", map[string]any{"id": byName["ana-done-45d"], "completed_at": now.Add(-45 * 24 * time.Hour)}),
+	)
+	for i, r := range resAna {
+		if status(r) != 200 {
+			t.Fatalf("ana mutation %d failed: %v", i, r)
+		}
+	}
+
+	resGhost := e.push(ghost,
+		mutation("task.complete", map[string]any{"id": byName["ghost-done-8d"], "completed_at": now.Add(-8 * 24 * time.Hour)}),
+	)
+	if status(resGhost[0]) != 200 {
+		t.Fatalf("ghost mutation failed: %v", resGhost[0])
+	}
+	e.must(200, "DELETE", fmt.Sprintf("/people/%d", ghostID), h.token, nil)
+
+	cases := []struct {
+		name       string
+		query      string
+		wantTitles []string
+	}{
+		{
+			name:       "default no params (backward compat: 30d, all resolved)",
+			query:      "",
+			wantTitles: []string{"admin-done-5d", "ghost-done-8d", "admin-skip-10d", "ana-done-15d", "ana-skip-20d"},
+		},
+		{
+			name:       "explicit status=all",
+			query:      "?status=all",
+			wantTitles: []string{"admin-done-5d", "ghost-done-8d", "admin-skip-10d", "ana-done-15d", "ana-skip-20d"},
+		},
+		{
+			name:       "status=done",
+			query:      "?status=done",
+			wantTitles: []string{"admin-done-5d", "ghost-done-8d", "ana-done-15d"},
+		},
+		{
+			name:       "status=skipped",
+			query:      "?status=skipped",
+			wantTitles: []string{"admin-skip-10d", "ana-skip-20d"},
+		},
+		{
+			name:       "days=7",
+			query:      "?days=7",
+			wantTitles: []string{"admin-done-5d"},
+		},
+		{
+			name:       "person_id=admin",
+			query:      fmt.Sprintf("?person_id=%d", h.person),
+			wantTitles: []string{"admin-done-5d", "admin-skip-10d"},
+		},
+		{
+			name:       "person_id=ana",
+			query:      fmt.Sprintf("?person_id=%d", anaID),
+			wantTitles: []string{"ana-done-15d", "ana-skip-20d"},
+		},
+		{
+			name:       "person_id=ana and status=done and days=60",
+			query:      fmt.Sprintf("?person_id=%d&status=done&days=60", anaID),
+			wantTitles: []string{"ana-done-15d", "ana-done-45d"},
+		},
+		{
+			name:       "person_id=ana and status=skipped and days=18",
+			query:      fmt.Sprintf("?person_id=%d&status=skipped&days=18", anaID),
+			wantTitles: []string{},
+		},
+		{
+			name:       "person_id=ana and status=skipped and days=30",
+			query:      fmt.Sprintf("?person_id=%d&status=skipped&days=30", anaID),
+			wantTitles: []string{"ana-skip-20d"},
+		},
+		{
+			name:       "person_id=nonexistent returns header only",
+			query:      "?person_id=999999",
+			wantTitles: []string{},
+		},
+		{
+			name:       "deleted person_id returns header only",
+			query:      fmt.Sprintf("?person_id=%d", ghostID),
+			wantTitles: []string{},
+		},
+		{
+			name:       "empty optional params behave as defaults",
+			query:      "?days=&status=&person_id=",
+			wantTitles: []string{"admin-done-5d", "ghost-done-8d", "admin-skip-10d", "ana-done-15d", "ana-skip-20d"},
+		},
+	}
+
+	for _, tc := range cases {
+		code, hdr, body := e.getHistoryCSV(h.token, tc.query)
+		if code != 200 {
+			t.Fatalf("%s (%q): status %d, want 200 (body %q)", tc.name, tc.query, code, string(body))
+		}
+		records := parseCSVResponse(t, hdr, body)
+		gotTitles := make([]string, 0, len(records)-1)
+		for _, rec := range records[1:] {
+			gotTitles = append(gotTitles, rec[1])
+		}
+		if !reflect.DeepEqual(gotTitles, tc.wantTitles) {
+			t.Errorf("%s (%q): titles got %v, want %v", tc.name, tc.query, gotTitles, tc.wantTitles)
+		}
+	}
+}
+
+func TestHistoryCSVInvalidParamsReturn400(t *testing.T) {
+	e := newEnv(t)
+	h := e.newHouse("Validation")
+
+	invalidCases := []struct {
+		query   string
+		wantErr string
+	}{
+		{"?days=abc", "invalid days"},
+		{"?days=1.5", "invalid days"},
+		{"?days=0", "invalid days"},
+		{"?days=-10", "invalid days"},
+		{"?days=3651", "invalid days"},
+		{"?days=99999", "invalid days"},
+		{"?days=99999999999999999999", "invalid days"},
+		{"?status=pending", "invalid status"},
+		{"?status=DONE", "invalid status"},
+		{"?status=unknown", "invalid status"},
+		{"?person_id=abc", "invalid person_id"},
+		{"?person_id=1.2", "invalid person_id"},
+		{"?person_id=0", "invalid person_id"},
+		{"?person_id=-1", "invalid person_id"},
+		{"?person_id=99999999999999999999", "invalid person_id"},
+		{"?days=7&status=bad", "invalid status"},
+		{"?days=7&status=done&person_id=-3", "invalid person_id"},
+	}
+
+	for _, tc := range invalidCases {
+		code, _, body := e.getHistoryCSV(h.token, tc.query)
+		if code != http.StatusBadRequest {
+			t.Errorf("%q: status got %d, want 400 (body %q)", tc.query, code, string(body))
+			continue
+		}
+		if !strings.Contains(string(body), tc.wantErr) {
+			t.Errorf("%q: body %q missing %q", tc.query, string(body), tc.wantErr)
+		}
+	}
+}
+
+func TestHistoryCSVPersonIDCrossHouseholdIsolation(t *testing.T) {
+	e := newEnv(t)
+	a, b := e.newHouse("HouseA"), e.newHouse("HouseB")
+
+	e.newTemplate(a, map[string]any{"name": "secret-a-task"})
+	taskA := idOf(e.pending(a)[0])
+	e.must(200, "POST", fmt.Sprintf("/tasks/%d/complete", taskA), a.token, map[string]any{
+		"notes": "solo hogar A",
+	})
+
+	e.newTemplate(b, map[string]any{"name": "house-b-task"})
+	taskB := idOf(e.pending(b)[0])
+	e.must(200, "POST", fmt.Sprintf("/tasks/%d/complete", taskB), b.token, nil)
+
+	// House B filtering by House A's person_id must get zero rows and never leak A's data.
+	code, hdr, body := e.getHistoryCSV(b.token, fmt.Sprintf("?person_id=%d", a.person))
+	if code != 200 {
+		t.Fatalf("cross-household person_id filter: status %d, want 200 (body %q)", code, string(body))
+	}
+	records := parseCSVResponse(t, hdr, body)
+	if len(records) != 1 {
+		t.Fatalf("house B leaked rows when filtering by house A person_id: %v", records)
+	}
+
+	// House A filtering by its own person_id still sees its own task.
+	codeA, hdrA, bodyA := e.getHistoryCSV(a.token, fmt.Sprintf("?person_id=%d", a.person))
+	if codeA != 200 {
+		t.Fatalf("house A person_id filter: status %d, want 200 (body %q)", codeA, string(bodyA))
+	}
+	recA := parseCSVResponse(t, hdrA, bodyA)
+	if len(recA) != 2 || recA[1][1] != "secret-a-task" {
+		t.Fatalf("house A CSV unexpected: %v", recA)
 	}
 }
