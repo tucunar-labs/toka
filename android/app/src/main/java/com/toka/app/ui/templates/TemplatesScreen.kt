@@ -149,12 +149,13 @@ fun TemplatesScreen(
     }
 
     editing?.let { template ->
+        val blocked = descendantIds(template.id, uiState.templates, maxDepth = Int.MAX_VALUE)
         EditTemplateDialog(
             template = template,
             people = uiState.people,
             // Sin ella misma ni lo que cuelga de ella: un ciclo no tendría dónde empezar.
             candidates = uiState.templates.filter {
-                it.id != template.id && it.id !in descendantIds(template.id, uiState.templates)
+                it.id != template.id && it.id !in blocked
             },
             onDismiss = { editing = null },
             onSave = { request, days, triggerId, delayDays ->
@@ -173,7 +174,7 @@ fun TemplatesScreen(
     }
 
     toDelete?.let { template ->
-        val chained = descendantIds(template.id, uiState.templates)
+        val chained = descendantIds(template.id, uiState.templates, maxDepth = Int.MAX_VALUE)
             .mapNotNull { id -> uiState.templates.firstOrNull { it.id == id }?.name }
         AlertDialog(
             onDismissRequest = { toDelete = null },
