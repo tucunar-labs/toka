@@ -98,6 +98,7 @@ fun PeopleScreen() {
     val copiedMessage = stringResource(R.string.people_copied)
     val regenDoneMessage = stringResource(R.string.people_regen_done)
     val shareText = stringResource(R.string.people_share_text, inviteCode)
+    val shareChooserTitle = stringResource(R.string.people_share_chooser)
 
     var personToEdit by remember { mutableStateOf<PersonDTO?>(null) }
     var showRegenConfirm by remember { mutableStateOf(false) }
@@ -186,7 +187,7 @@ fun PeopleScreen() {
                                         context.startActivity(
                                             Intent.createChooser(
                                                 sendIntent,
-                                                context.getString(R.string.people_share_chooser)
+                                                shareChooserTitle
                                             )
                                         )
                                     }) {
