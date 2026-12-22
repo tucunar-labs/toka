@@ -164,6 +164,9 @@ func TestStatsCountsBreakdownOnTimeAndOverdue(t *testing.T) {
 	if int(p0["completed"].(float64)) != 2 || int(p0["skipped"].(float64)) != 1 || int(p0["on_time_count"].(float64)) != 1 {
 		t.Fatalf("by_person[0] unexpected counts: %v", p0)
 	}
+	if int(p0["current_streak"].(float64)) != 0 || int(p0["longest_streak"].(float64)) != 2 {
+		t.Fatalf("by_person[0] unexpected streaks: %v", p0)
+	}
 	assertFloatNear(t, "by_person[0].on_time_rate", p0["on_time_rate"].(float64), 0.5)
 
 	p1 := byPerson[1].(map[string]any)
@@ -172,6 +175,9 @@ func TestStatsCountsBreakdownOnTimeAndOverdue(t *testing.T) {
 	}
 	if int(p1["completed"].(float64)) != 1 || int(p1["skipped"].(float64)) != 1 || int(p1["on_time_count"].(float64)) != 1 {
 		t.Fatalf("by_person[1] unexpected counts: %v", p1)
+	}
+	if int(p1["current_streak"].(float64)) != 1 || int(p1["longest_streak"].(float64)) != 1 {
+		t.Fatalf("by_person[1] unexpected streaks: %v", p1)
 	}
 	assertFloatNear(t, "by_person[1].on_time_rate", p1["on_time_rate"].(float64), 1.0)
 
@@ -254,6 +260,9 @@ func TestStatsDeletedPersonAndSkippedOnlyRate(t *testing.T) {
 	if int(p["completed"].(float64)) != 0 || int(p["skipped"].(float64)) != 1 {
 		t.Fatalf("deleted person counts unexpected: %v", p)
 	}
+	if int(p["current_streak"].(float64)) != 0 || int(p["longest_streak"].(float64)) != 0 {
+		t.Fatalf("deleted person skipped-only streaks should be 0: %v", p)
+	}
 	assertFloatNear(t, "deleted person on_time_rate", p["on_time_rate"].(float64), 0)
 }
 
@@ -298,5 +307,117 @@ func TestStatsIncludesHistoryFromDeletedTemplate(t *testing.T) {
 	got := e.stats(h, "")
 	if int(got["completed"].(float64)) != 1 || int(got["overdue_count"].(float64)) != 0 {
 		t.Fatalf("deleted template completed task should stay in stats: %v", got)
+	}
+}
+
+func TestStatsPerMemberStreaksAndWindow(t *testing.T) {
+	e := newEnv(t)
+	h := e.newHouse("Streaks")
+	anaID, anaToken := e.addPerson(h, "Ana")
+	ana := house{token: anaToken, person: anaID, hid: h.hid}
+
+	// Anchor timestamps around UTC day boundaries (using a slightly past moment for "today").
+	now := time.Now().UTC().Truncate(time.Second)
+	todayBase := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	dayAt := func(offsetDays, hour int) time.Time {
+		t := todayBase.AddDate(0, 0, offsetDays).Add(time.Duration(hour) * time.Hour)
+		if t.After(now) {
+			return todayBase
+		}
+		return t
+	}
+
+	// Admin: 4-day streak ending 3 days ago (-6,-5,-4,-3), gap at -2, then 2-day streak ending today (-1,0)
+	// plus duplicate completion today and a skipped task on -2 (which must NOT bridge the gap).
+	// Expected in 30d: current=2, longest=4.
+	// Expected in 5d window: depends on exact hour, so we also add an older 5-day streak at -45..-41.
+	adminDoneOffsets := []struct {
+		name   string
+		offset int
+		hour   int
+	}{
+		{"a-old-1", -45, 12},
+		{"a-old-2", -44, 12},
+		{"a-old-3", -43, 12},
+		{"a-old-4", -42, 12},
+		{"a-old-5", -41, 12},
+		{"a-1", -6, 12},
+		{"a-2", -5, 12},
+		{"a-3", -4, 12},
+		{"a-4", -3, 12},
+		{"a-5", -1, 12},
+		{"a-6", 0, 0},
+		{"a-7", 0, 1}, // duplicate day
+	}
+	for _, item := range adminDoneOffsets {
+		e.newTemplate(h, map[string]any{"name": item.name})
+	}
+	e.newTemplate(h, map[string]any{"name": "a-skip-gap"})
+
+	// Ana: 2-day streak ending yesterday (-2, -1) -> current=2 (still alive), longest=2.
+	for _, name := range []string{"ana-1", "ana-2"} {
+		e.newTemplate(h, map[string]any{"name": name})
+	}
+
+	byName := make(map[string]int64)
+	for _, task := range e.pending(h) {
+		byName[task["template_name"].(string)] = idOf(task)
+	}
+
+	adminMuts := make([]map[string]any, 0, len(adminDoneOffsets)+1)
+	for _, item := range adminDoneOffsets {
+		adminMuts = append(adminMuts, mutation("task.complete", map[string]any{
+			"id":           byName[item.name],
+			"completed_at": dayAt(item.offset, item.hour),
+		}))
+	}
+	adminMuts = append(adminMuts, mutation("task.skip", map[string]any{
+		"id":           byName["a-skip-gap"],
+		"completed_at": dayAt(-2, 12),
+	}))
+	for i, r := range e.push(h, adminMuts...) {
+		if status(r) != 200 {
+			t.Fatalf("admin mutation %d failed: %v", i, r)
+		}
+	}
+
+	for i, r := range e.push(ana,
+		mutation("task.complete", map[string]any{"id": byName["ana-1"], "completed_at": dayAt(-2, 12)}),
+		mutation("task.complete", map[string]any{"id": byName["ana-2"], "completed_at": dayAt(-1, 12)}),
+	) {
+		if status(r) != 200 {
+			t.Fatalf("ana mutation %d failed: %v", i, r)
+		}
+	}
+
+	got30 := e.stats(h, "?days=30")
+	byPerson := got30["by_person"].([]any)
+	if len(byPerson) != 2 {
+		t.Fatalf("by_person len: got %d, want 2", len(byPerson))
+	}
+	adminStats := byPerson[0].(map[string]any)
+	if int64(adminStats["person_id"].(float64)) != h.person {
+		t.Fatalf("expected admin first, got %v", adminStats)
+	}
+	if int(adminStats["current_streak"].(float64)) != 2 || int(adminStats["longest_streak"].(float64)) != 4 {
+		t.Fatalf("admin 30d streaks: got current=%v longest=%v, want 2 and 4",
+			adminStats["current_streak"], adminStats["longest_streak"])
+	}
+
+	anaStats := byPerson[1].(map[string]any)
+	if int64(anaStats["person_id"].(float64)) != anaID {
+		t.Fatalf("expected ana second, got %v", anaStats)
+	}
+	if int(anaStats["current_streak"].(float64)) != 2 || int(anaStats["longest_streak"].(float64)) != 2 {
+		t.Fatalf("ana 30d streaks: got current=%v longest=%v, want 2 and 2",
+			anaStats["current_streak"], anaStats["longest_streak"])
+	}
+
+	// Expanding to 60 days includes admin's older 5-day streak (-45..-41).
+	got60 := e.stats(h, "?days=60")
+	admin60 := got60["by_person"].([]any)[0].(map[string]any)
+	if int(admin60["current_streak"].(float64)) != 2 || int(admin60["longest_streak"].(float64)) != 5 {
+		t.Fatalf("admin 60d streaks: got current=%v longest=%v, want 2 and 5",
+			admin60["current_streak"], admin60["longest_streak"])
 	}
 }
