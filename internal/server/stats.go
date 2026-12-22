@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -27,14 +28,69 @@ type householdStats struct {
 }
 
 type personStats struct {
-	PersonID    *int64  `json:"person_id"`
-	Name        string  `json:"name"`
-	Color       string  `json:"color"`
-	AvatarEmoji string  `json:"avatar_emoji"`
-	Completed   int     `json:"completed"`
-	Skipped     int     `json:"skipped"`
-	OnTimeCount int     `json:"on_time_count"`
-	OnTimeRate  float64 `json:"on_time_rate"`
+	PersonID      *int64  `json:"person_id"`
+	Name          string  `json:"name"`
+	Color         string  `json:"color"`
+	AvatarEmoji   string  `json:"avatar_emoji"`
+	Completed     int     `json:"completed"`
+	Skipped       int     `json:"skipped"`
+	OnTimeCount   int     `json:"on_time_count"`
+	OnTimeRate    float64 `json:"on_time_rate"`
+	CurrentStreak int     `json:"current_streak"`
+	LongestStreak int     `json:"longest_streak"`
+}
+
+type personKey struct {
+	id    int64
+	valid bool
+}
+
+// utcDayNumber maps a timestamp to its UTC calendar day index so consecutive
+// day checks are exact across month/year/leap-day boundaries and immune to DST.
+func utcDayNumber(t time.Time) int64 {
+	u := t.UTC()
+	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC).Unix() / 86400
+}
+
+// computeStreaks calculates the active streak (ending on today or yesterday)
+// and the longest consecutive-day run from a member's completed day numbers.
+// Duplicate entries on the same day count once; days after today are ignored
+// for current_streak so clock skew cannot inflate an active streak.
+func computeStreaks(days []int64, today int64) (current, longest int) {
+	if len(days) == 0 {
+		return 0, 0
+	}
+	sorted := slices.Clone(days)
+	slices.Sort(sorted)
+	sorted = slices.Compact(sorted)
+
+	run := 1
+	longest = 1
+	for i := 1; i < len(sorted); i++ {
+		if sorted[i] == sorted[i-1]+1 {
+			run++
+		} else {
+			run = 1
+		}
+		if run > longest {
+			longest = run
+		}
+	}
+
+	idx := len(sorted) - 1
+	for idx >= 0 && sorted[idx] > today {
+		idx--
+	}
+	if idx < 0 || sorted[idx] < today-1 {
+		return 0, longest
+	}
+
+	current = 1
+	for idx > 0 && sorted[idx-1] == sorted[idx]-1 {
+		current++
+		idx--
+	}
+	return current, longest
 }
 
 func parseStatsDays(raw string) int {
@@ -137,6 +193,50 @@ func statsHandler(database *sql.DB) http.Handler {
 
 		stats.TotalResolved = stats.Completed + stats.Skipped
 		stats.OnTimeRate = completionRate(stats.OnTimeCount, stats.Completed)
+
+		// Compute per-member completion streaks over the same UTC window (done tasks only).
+		streakRows, err := tx.QueryContext(r.Context(), `
+			SELECT pc.id, ti.completed_at
+			FROM task_instances ti
+			LEFT JOIN people pc ON pc.id = ti.completed_by_id AND pc.household_id = ti.household_id
+			WHERE ti.household_id = ?
+			  AND ti.status = 'done'
+			  AND ti.completed_at IS NOT NULL
+			  AND ti.completed_at > ?
+			ORDER BY ti.completed_at ASC
+		`, hid, cutoff)
+		if err != nil {
+			http.Error(w, `{"error":"db error"}`, http.StatusInternalServerError)
+			return
+		}
+		defer streakRows.Close()
+
+		daysByPerson := make(map[personKey][]int64)
+		for streakRows.Next() {
+			var (
+				personID    sql.NullInt64
+				completedAt time.Time
+			)
+			if err := streakRows.Scan(&personID, &completedAt); err != nil {
+				http.Error(w, `{"error":"scan error"}`, http.StatusInternalServerError)
+				return
+			}
+			key := personKey{id: personID.Int64, valid: personID.Valid}
+			daysByPerson[key] = append(daysByPerson[key], utcDayNumber(completedAt))
+		}
+		if streakRows.Err() != nil {
+			http.Error(w, `{"error":"db error"}`, http.StatusInternalServerError)
+			return
+		}
+
+		today := utcDayNumber(now)
+		for i := range stats.ByPerson {
+			var key personKey
+			if stats.ByPerson[i].PersonID != nil {
+				key = personKey{id: *stats.ByPerson[i].PersonID, valid: true}
+			}
+			stats.ByPerson[i].CurrentStreak, stats.ByPerson[i].LongestStreak = computeStreaks(daysByPerson[key], today)
+		}
 
 		if err := tx.QueryRowContext(r.Context(), `
 			SELECT COUNT(*)
